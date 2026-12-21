@@ -21,6 +21,22 @@ function withAbsoluteURLs(response: Response, origin: string) {
   if (!response.headers.get('content-type')?.startsWith('text/html')) return response;
   return new HTMLRewriter().on('link[rel="canonical"], meta[property^="og:"], meta[name^="twitter:"]', absolutize(origin)).transform(response);
 }
+const imageAccept = 'image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8';
+const iconTypes = ['image/x-icon', 'image/vnd.microsoft.icon', 'image/svg+xml'];
+// Servers often label .ico files as octet-stream; browsers still render them.
+function imageType(response: Response, url: URL) {
+  const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() || '';
+  return (type === 'application/octet-stream' || !type) && /\.ico$/i.test(url.pathname) ? 'image/x-icon' : type;
+}
+type FaviconCheck = { url: string; declared: boolean; found: boolean; status?: number; contentType?: string };
+async function checkFavicon(favicon: { url: string; declared: boolean }, signal: AbortSignal): Promise<FaviconCheck> {
+  try {
+    const { response, url } = await fetchPublic(favicon.url, AbortSignal.any([signal, AbortSignal.timeout(5_000)]), fetch, imageAccept);
+    await response.body?.cancel();
+    const contentType = imageType(response, url);
+    return { ...favicon, url: url.href, found: response.ok && contentType.startsWith('image/'), status: response.status, contentType };
+  } catch { return { ...favicon, found: false }; }
+}
 function secure(response: Response, cacheControl = 'no-store') {
   const result = new Response(response.body, response);
   for (const [key, value] of Object.entries(securityHeaders)) result.headers.set(key, value);
@@ -37,12 +53,15 @@ export default {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 10_000);
       try {
-        const { response } = await fetchPublic(url.searchParams.get('url') || '', controller.signal);
-        const type = response.headers.get('content-type')?.split(';')[0].toLowerCase() || '';
-        if (!response.ok || !['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif'].includes(type)) {
+        const { response, url: imageURL } = await fetchPublic(url.searchParams.get('url') || '', controller.signal, fetch, imageAccept);
+        const type = imageType(response, imageURL);
+        if (!response.ok || !['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif', ...iconTypes].includes(type)) {
           await response.body?.cancel(); throw new InspectionError('Unsupported image.');
         }
-        return secure(new Response(await readBytes(response, 2_000_000), { headers: { 'content-type': type } }), 'private, max-age=600');
+        const result = secure(new Response(await readBytes(response, 2_000_000), { headers: { 'content-type': type } }), 'private, max-age=600');
+        // SVG can carry scripts; keep it inert even if it is ever opened directly.
+        if (type === 'image/svg+xml') result.headers.set('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+        return result;
       } catch { return secure(new Response('Image could not be loaded', { status: 400 })); }
       finally { clearTimeout(timer); }
     }
@@ -68,14 +87,18 @@ export default {
         throw new InspectionError('The URL did not return an HTML page.');
       }
       const html = await readLimited(response, 2_000_000);
-      const metadata = extractMetadata(html, finalURL.href);
+      const { favicon: faviconCandidate, ...metadata } = extractMetadata(html, finalURL.href);
       if (!response.ok) metadata.warnings.unshift(`The page returned HTTP ${response.status}.`);
+      const favicon = await checkFavicon(faviconCandidate, controller.signal);
+      if (!favicon.found) metadata.warnings.push(favicon.declared
+        ? `Favicon could not be loaded${favicon.status ? ` (HTTP ${favicon.status}${favicon.status < 400 && favicon.contentType ? `, ${favicon.contentType}` : ''})` : ''}.`
+        : 'Missing favicon.');
       const headers: Record<string, string> = {};
       for (const name of ['content-type', 'content-language', 'x-robots-tag', 'link', 'cache-control', 'last-modified', 'etag']) {
         const value = response.headers.get(name); if (value) headers[name] = value;
       }
       if (/noindex/i.test(headers['x-robots-tag'] || '')) metadata.warnings.push('X-Robots-Tag prevents indexing.');
-      return secure(Response.json({ requestedURL: body.url, finalURL: finalURL.href, status: response.status, redirects, headers, inspectedAt: new Date().toISOString(), durationMs: Date.now() - started, ...metadata }));
+      return secure(Response.json({ requestedURL: body.url, finalURL: finalURL.href, status: response.status, redirects, headers, inspectedAt: new Date().toISOString(), durationMs: Date.now() - started, ...metadata, favicon }));
     } catch (error) {
       const message = controller.signal.aborted ? 'The inspection timed out after 15 seconds.' : error instanceof InspectionError ? error.message : error instanceof SyntaxError ? 'Invalid request data.' : 'The page could not be fetched.';
       console.log(JSON.stringify({ event: 'inspection_failed', category: controller.signal.aborted ? 'timeout' : error instanceof InspectionError ? 'validation' : 'upstream' }));

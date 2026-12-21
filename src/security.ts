@@ -72,7 +72,7 @@ export async function readBytes(response: Response, maxBytes: number): Promise<U
   return joined;
 }
 
-export async function fetchPublic(value: string, signal: AbortSignal, fetcher: Fetcher = fetch) {
+export async function fetchPublic(value: string, signal: AbortSignal, fetcher: Fetcher = fetch, accept = 'text/html,application/xhtml+xml') {
   let url = publicURL(value);
   const redirects: { url: string; status: number; location: string }[] = [];
   for (let hop = 0; hop <= 5; hop++) {
@@ -80,7 +80,7 @@ export async function fetchPublic(value: string, signal: AbortSignal, fetcher: F
     // Fresh headers on every hop: never forward cookies, login tokens, or user headers.
     const response = await fetcher(url, {
       redirect: 'manual', signal, cache: 'no-store',
-      headers: { 'user-agent': 'SharingDebugger/1.0', accept: 'text/html,application/xhtml+xml' },
+      headers: { 'user-agent': 'SharingDebugger/1.0', accept },
     });
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get('location');
