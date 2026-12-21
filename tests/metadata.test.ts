@@ -26,3 +26,9 @@ test('missing images stay empty and HTML base URLs are honored', () => {
   const result = extractMetadata('<base href="https://cdn.example.com/assets/"><meta property="og:image" content="cover.jpg">', 'https://example.com');
   assert.equal(result.previews.social.image, 'https://cdn.example.com/assets/cover.jpg');
 });
+test('finds declared favicons and falls back to /favicon.ico at the site root', () => {
+  const declared = extractMetadata('<link rel="apple-touch-icon" href="/apple.png"><link rel="shortcut icon" href="/static/fav.png" sizes="32x32">', 'https://example.com/blog/post');
+  assert.deepEqual(declared.favicon, { url: 'https://example.com/static/fav.png', declared: true });
+  assert.equal(declared.icons.length, 2); assert.equal(declared.icons[1].sizes, '32x32');
+  assert.deepEqual(extractMetadata('<title>None</title>', 'https://example.com/blog/post').favicon, { url: 'https://example.com/favicon.ico', declared: false });
+});

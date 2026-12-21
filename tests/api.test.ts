@@ -11,12 +11,14 @@ const env = {
   INSPECT_LIMITER: { limit: async () => ({ success: true }) },
 } satisfies Env;
 const jwt = await new SignJWT({ email: 'owner@example.com' }).setProtectedHeader({ alg: 'RS256', kid: 'test-key' }).setIssuer(env.ACCESS_TEAM_DOMAIN).setAudience(env.ACCESS_AUD).setSubject('owner').setIssuedAt().setExpirationTime('1h').sign(privateKey);
+let faviconExists = true;
 const originalFetch = globalThis.fetch;
 after(() => { globalThis.fetch = originalFetch; });
 globalThis.fetch = async (input) => {
   const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
   if (url.hostname === 'test.cloudflareaccess.com') return Response.json({ keys: [jwk] });
   if (url.hostname === 'cloudflare-dns.com') return Response.json({ Status: 0, Answer: [{ type: 1, data: '93.184.216.34' }] });
+  if (url.pathname === '/favicon.ico') return faviconExists ? new Response(new Uint8Array([0, 0, 1, 0]), { headers: { 'content-type': 'application/octet-stream' } }) : new Response('Not found', { status: 404, headers: { 'content-type': 'text/html' } });
   if (url.pathname === '/image.jpg') return new Response(new Uint8Array([255, 216, 255]), { headers: { 'content-type': 'image/jpeg' } });
   return new Response('<title>Example &amp; page</title><meta property="og:title" content="Social title">', { headers: { 'content-type': 'text/html', 'x-robots-tag': 'noindex' } });
 };
@@ -48,4 +50,18 @@ test('image preview uses protected bounded raster response', async () => {
 test('authenticated static asset requests pass through the same login validation', async () => {
   const response = await worker.fetch(new Request('https://app.example.com/', { headers: { 'cf-access-jwt-assertion': jwt } }), env);
   assert.equal(await response.text(), 'protected asset'); assert.equal(response.headers.get('x-frame-options'), 'DENY');
+});
+test('inspection checks the favicon and warns when the site has none', async () => {
+  const found = await (await worker.fetch(req(), env)).json() as { favicon: { found: boolean; url: string; contentType: string }; warnings: string[] };
+  assert.equal(found.favicon.found, true); assert.equal(found.favicon.url, 'https://example.com/favicon.ico'); assert.equal(found.favicon.contentType, 'image/x-icon');
+  assert.ok(!found.warnings.some(value => /favicon/i.test(value)));
+  faviconExists = false;
+  try {
+    const missing = await (await worker.fetch(req(), env)).json() as { favicon: { found: boolean; status: number }; warnings: string[] };
+    assert.equal(missing.favicon.found, false); assert.equal(missing.favicon.status, 404); assert.ok(missing.warnings.includes('Missing favicon.'));
+  } finally { faviconExists = true; }
+});
+test('image proxy serves .ico favicons', async () => {
+  const response = await worker.fetch(new Request('https://app.example.com/api/image?url=https%3A%2F%2Fexample.com%2Ffavicon.ico', { headers: { 'sec-fetch-site': 'same-origin', 'cf-access-jwt-assertion': jwt } }), env);
+  assert.equal(response.status, 200); assert.equal(response.headers.get('content-type'), 'image/x-icon');
 });

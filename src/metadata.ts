@@ -16,8 +16,13 @@ export function extractMetadata(html: string, finalURL: string) {
     if (!value.trim()) return '';
     try { const url = new URL(value, baseURL); return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password ? url.href : ''; } catch { return ''; }
   };
-  const links: { rel: string; href: string; hreflang: string; type: string }[] = [];
-  $('link').each((_, el) => { links.push({ rel: $(el).attr('rel') || '', href: resolve($(el).attr('href') || ''), hreflang: $(el).attr('hreflang') || '', type: $(el).attr('type') || '' }); });
+  const links: { rel: string; href: string; hreflang: string; type: string; sizes: string }[] = [];
+  $('link').each((_, el) => { links.push({ rel: $(el).attr('rel') || '', href: resolve($(el).attr('href') || ''), hreflang: $(el).attr('hreflang') || '', type: $(el).attr('type') || '', sizes: $(el).attr('sizes') || '' }); });
+  const rels = (link: { rel: string }) => link.rel.toLowerCase().split(/\s+/);
+  const icons = links.filter(link => link.href && rels(link).some(rel => ['icon', 'apple-touch-icon', 'apple-touch-icon-precomposed', 'mask-icon'].includes(rel)))
+    .map(link => ({ rel: link.rel, href: link.href, type: link.type, sizes: link.sizes }));
+  // Browsers use rel="icon" (or "shortcut icon") and otherwise request /favicon.ico at the site root.
+  const declaredFavicon = icons.find(link => rels(link).includes('icon'))?.href || '';
   const structuredData: { valid: boolean; data?: unknown; raw?: string }[] = [];
   $('script[type="application/ld+json"]').each((_, el) => {
     const raw = $(el).text();
@@ -44,7 +49,8 @@ export function extractMetadata(html: string, finalURL: string) {
     title, description, canonical, language: $('html').attr('lang') || '',
     robots: first('robots'), openGraph: meta.filter(item => item.key.startsWith('og:')),
     twitter: meta.filter(item => item.key.startsWith('twitter:')),
-    meta, links, structuredData, headings, warnings,
+    meta, links, icons, structuredData, headings, warnings,
+    favicon: { url: declaredFavicon || new URL('/favicon.ico', finalURL).href, declared: Boolean(declaredFavicon) },
     images: meta.filter(item => item.key === 'og:image' || item.key === 'og:image:url' || item.key === 'twitter:image').map(item => resolve(item.content)).filter(Boolean),
     previews: {
       social: { title: first('og:title') || title, description: first('og:description') || description, image: resolve(first('og:image') || first('og:image:url') || ''), url: resolve(first('og:url') || finalURL), siteName: first('og:site_name') },

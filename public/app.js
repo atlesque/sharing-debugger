@@ -50,7 +50,16 @@ function loadImage(src) {
   }));
   return images.get(src);
 }
-function preview(data, url, search = false) {
+// The site's favicon, shown like a browser tab or search result would; a neutral dot when there is none.
+function faviconBadge(favicon) {
+  const slot = node('span', undefined, 'favicon');
+  if (favicon?.found) loadImage(favicon.url).then(() => {
+    const img = node('img'); img.alt = ''; img.src = '/api/image?url=' + encodeURIComponent(favicon.url); slot.replaceChildren(img);
+  }, () => slot.classList.add('missing'));
+  else slot.classList.add('missing');
+  return slot;
+}
+function preview(data, url, search = false, favicon) {
   const card = node('div', undefined, search ? 'card search' : 'card');
   if (!search) {
     const slot = node('div', undefined, 'image-slot');
@@ -67,7 +76,10 @@ function preview(data, url, search = false) {
   }
   const body = node('div', undefined, 'card-body');
   let hostname; try { hostname = new URL(url).hostname; } catch { hostname = url; }
-  body.append(node('span', hostname, 'card-host'), node('h3', data.title || '(No title)'), node('p', data.description || '(No description)'));
+  const host = node('span', undefined, 'card-host');
+  if (search) host.append(faviconBadge(favicon));
+  host.append(hostname);
+  body.append(host, node('h3', data.title || '(No title)'), node('p', data.description || '(No description)'));
   card.append(body); return card;
 }
 // A prompt a coding agent can act on: the page, every issue with how to fix it, and the tags the page has now.
@@ -84,11 +96,13 @@ const fixes = [
   [/^X-Robots-Tag/, 'The server sends an X-Robots-Tag header with noindex. Remove it from the server or hosting config unless this page is meant to stay out of search results.'],
   [/^Invalid JSON-LD/, 'Fix the syntax of the <script type="application/ld+json"> block that does not parse as JSON (shown below).'],
   [/^Multiple /, 'Keep only one of these tags so every crawler reads the same value.'],
+  [/^Missing favicon/, 'Add a favicon: <link rel="icon" href="/favicon.ico" sizes="48x48"> (or 32×32), optionally <link rel="icon" href="/favicon.svg" type="image/svg+xml">, and <link rel="apple-touch-icon" href="/apple-touch-icon.png"> (180×180). Generate them from the existing logo or brand mark; if the project has none, say so instead of inventing one.'],
+  [/^Favicon could not be loaded/, 'The <link rel="icon"> points to a file that does not load as an image. Fix the href or add the missing file so it returns HTTP 200 with an image content type.'],
   [/^The page returned HTTP/, 'Make the page return HTTP 200; crawlers may not show a preview for error responses.'],
 ];
 function agentPrompt(data) {
   const lines = [
-    'Fix the missing and broken link-preview metadata (Open Graph, Twitter/X card and SEO tags) for this page in this codebase.',
+    'Fix the missing and broken link-preview metadata (Open Graph, Twitter/X card, favicon and SEO tags) for this page in this codebase.',
     '',
     `Page: ${data.finalURL}`,
   ];
@@ -103,7 +117,8 @@ function agentPrompt(data) {
     `- Title: ${value(data.title)}`,
     `- Meta description: ${value(data.description)}`,
     `- Canonical: ${value(data.canonical)}`,
-    `- Language: ${value(data.language)}`);
+    `- Language: ${value(data.language)}`,
+    `- Favicon: ${data.favicon ? `${data.favicon.found ? 'loads from' : 'not found at'} ${data.favicon.url}${data.favicon.declared ? '' : ' (no <link rel="icon"> declared)'}` : '(not checked)'}`);
   const h1 = data.headings.find(item => item.level === 'h1');
   if (h1) lines.push(`- First h1: ${value(h1.text)}`);
   for (const item of [...data.openGraph, ...data.twitter]) lines.push(`- ${item.key}: ${value(item.content)}`);
@@ -140,7 +155,7 @@ function copyPromptButton(data) {
 function render(data) {
   report = data; images.clear();
   $('results').hidden = false;
-  $('result-title').textContent = data.title || 'Untitled page'; $('result-url').textContent = data.finalURL;
+  $('result-title').replaceChildren(faviconBadge(data.favicon), data.title || 'Untitled page'); $('result-url').textContent = data.finalURL;
   const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
   $('summary').replaceChildren(
     node('span', `HTTP ${data.status}`, data.status >= 200 && data.status < 300 ? 'badge ok' : 'badge warn'),
@@ -148,7 +163,7 @@ function render(data) {
   );
   $('panel-facebook').replaceChildren(preview(data.previews.social, data.finalURL));
   $('panel-x').replaceChildren(preview(data.previews.twitter, data.finalURL));
-  $('panel-search').replaceChildren(preview(data.previews.search, data.previews.search.url, true));
+  $('panel-search').replaceChildren(preview(data.previews.search, data.previews.search.url, true, data.favicon));
   selectTab(tabs[0]);
 
   const ok = !data.warnings.length;
@@ -159,7 +174,8 @@ function render(data) {
   if (!ok) { const list = node('ul'); list.append(...data.warnings.map(text => node('li', text))); checks.append(list); }
 
   $('details').replaceChildren(
-    section('Page & search', table([['Title', data.title], ['Description', data.description], ['Canonical', data.canonical], ['Language', data.language], ['Robots', data.robots]])),
+    section('Page & search', table([['Title', data.title], ['Description', data.description], ['Canonical', data.canonical], ['Language', data.language], ['Robots', data.robots], ['Favicon', data.favicon && `${data.favicon.found ? 'Found' : 'Not found'}${data.favicon.status ? ` (HTTP ${data.favicon.status})` : ''}: ${data.favicon.url}${data.favicon.declared ? '' : ' (default location, not declared)'}`]])),
+    section(`Icons (${data.icons.length})`, table(data.icons.map(item => [item.rel + (item.sizes ? ` (${item.sizes})` : ''), item.href]))),
     section(`Open Graph (${data.openGraph.length})`, table(data.openGraph.map(item => [item.key, item.content]))),
     section(`Twitter cards (${data.twitter.length})`, table(data.twitter.map(item => [item.key, item.content]))),
     section(`All meta tags (${data.meta.length})`, table(data.meta.map(item => [item.key, item.content]))),
